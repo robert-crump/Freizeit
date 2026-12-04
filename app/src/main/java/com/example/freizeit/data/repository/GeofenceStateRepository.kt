@@ -3,6 +3,7 @@ package com.example.freizeit.data.repository
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.flow.first
@@ -85,7 +86,20 @@ class GeofenceStateRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
 
+    /**
+     * When the last geofence transition (ENTER, DWELL or EXIT) was received, as epoch millis
+     * (#86) — null until the first one. Reported by the daily health line, so a quiet stretch in
+     * the log can be told apart from transitions not arriving at all.
+     */
+    suspend fun getLastTransitionAt(): Long? =
+        dataStore.data.first()[LAST_TRANSITION_AT_KEY]
+
+    suspend fun setLastTransitionAt(millis: Long) {
+        dataStore.edit { it[LAST_TRANSITION_AT_KEY] = millis }
+    }
+
     private companion object {
+        val LAST_TRANSITION_AT_KEY = longPreferencesKey("geofence_last_transition_at")
         val LAST_NOTIFIED_AT_KEY = stringSetPreferencesKey("geofence_last_notified_at")
         val DWELLING_PLACE_IDS_KEY = stringSetPreferencesKey("geofence_dwelling_place_ids")
         val SELECTED_FAVORITE_IDS_KEY = stringSetPreferencesKey("geofence_selected_favorite_ids")

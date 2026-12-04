@@ -83,6 +83,7 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
         }
         val triggeringPlaceIds = event.triggeringGeofences.orEmpty().map { it.requestId }.toSet()
         val geofenceState = app.container.geofenceStateRepository
+        geofenceState.setLastTransitionAt(System.currentTimeMillis())
         val dwellingIds = dwellingAfterTransition(type, geofenceState.getDwellingPlaceIds(), triggeringPlaceIds)
         GeofenceEventLog.append(app, transitionLogLine(type, triggeringPlaceIds, dwellingIds))
         // Merely passing by isn't notification-worthy — only a confirmed DWELL is. ENTER is only
