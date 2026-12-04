@@ -111,6 +111,67 @@ class GeofenceNotificationSelectionTest {
     }
 
     @Test
+    fun `fix accuracy of exactly 150 m is precise enough`() {
+        assertEquals(true, isPreciseEnoughForConfirm(150.0f))
+    }
+
+    @Test
+    fun `fix accuracy of 150_1 m is too coarse`() {
+        assertEquals(false, isPreciseEnoughForConfirm(150.1f))
+    }
+
+    @Test
+    fun `unknown fix accuracy is too coarse`() {
+        assertEquals(false, isPreciseEnoughForConfirm(null))
+    }
+
+    @Test
+    fun `a 300 m accurate fix 82 m from the pin is coarse, not confirmed`() {
+        // The #88 walk-by: passed the 100 m check before accuracy was looked at.
+        val fix = LatLon(50.900739, 6.9, accuracyMeters = 300f)
+        assertEquals(DwellConfirmation.Coarse(300f), confirmDwell(fix, poiLat = 50.9, poiLon = 6.9))
+    }
+
+    @Test
+    fun `a fix without accuracy is coarse`() {
+        val fix = LatLon(50.900234, 6.9, accuracyMeters = null)
+        assertEquals(DwellConfirmation.Coarse(null), confirmDwell(fix, poiLat = 50.9, poiLon = 6.9))
+    }
+
+    @Test
+    fun `no fix is NoFix`() {
+        assertEquals(DwellConfirmation.NoFix, confirmDwell(null, poiLat = 50.9, poiLon = 6.9))
+    }
+
+    @Test
+    fun `a 100 m accurate fix 26 m away is confirmed`() {
+        val result = confirmDwell(LatLon(50.900234, 6.9, accuracyMeters = 100f), poiLat = 50.9, poiLon = 6.9)
+        assertEquals(true, (result as DwellConfirmation.Measured).confirmed)
+    }
+
+    @Test
+    fun `a precise fix 150 m away is measured but not confirmed`() {
+        val result = confirmDwell(LatLon(50.901349, 6.9, accuracyMeters = 18f), poiLat = 50.9, poiLon = 6.9)
+        assertEquals(false, (result as DwellConfirmation.Measured).confirmed)
+    }
+
+    @Test
+    fun `a coarse-fix suppression leaves a later good DWELL the same day free to prompt`() {
+        // Prompt recording only follows a confirmed Measured result, so the coarse DWELL in the
+        // morning records nothing and the afternoon DWELL isn't filtered as notified today.
+        val morning = confirmDwell(LatLon(50.900739, 6.9, accuracyMeters = 300f), poiLat = 50.9, poiLon = 6.9)
+        val lastNotifiedAt = if ((morning as? DwellConfirmation.Measured)?.confirmed == true) {
+            recordNotified(emptyMap(), "place_A", millisAt("2026-12-03T09:00:00+01:00"), zone)
+        } else {
+            emptyMap()
+        }
+        val afternoonNow = millisAt("2026-12-03T15:00:00+01:00")
+        assertEquals(emptySet<String>(), notifiedTodayPlaceIds(lastNotifiedAt = lastNotifiedAt, nowMillis = afternoonNow, zone = zone))
+        val afternoon = confirmDwell(LatLon(50.900234, 6.9, accuracyMeters = 12f), poiLat = 50.9, poiLon = 6.9)
+        assertEquals(true, (afternoon as DwellConfirmation.Measured).confirmed)
+    }
+
+    @Test
     fun `arrival is the dwell fix time minus the loitering delay`() {
         val dwell = millisAt("2026-11-10T08:28:00+01:00")
         assertEquals(millisAt("2026-11-10T08:13:00+01:00"), arrivalTime(dwellFixTimeMillis = dwell, nowMillis = dwell + 60_000L))

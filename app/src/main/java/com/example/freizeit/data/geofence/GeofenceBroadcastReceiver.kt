@@ -12,14 +12,14 @@ import com.example.freizeit.data.dao.checkIn
 import com.example.freizeit.data.entity.Poi
 import com.example.freizeit.data.entity.Visit
 import com.example.freizeit.data.repository.findPoiById
-import com.example.freizeit.util.GeoDistance
+import com.example.freizeit.util.DwellConfirmation
 import com.example.freizeit.util.GeofenceCandidate
 import com.example.freizeit.util.GeofenceEventLog
 import com.example.freizeit.util.LocationHelper
 import com.example.freizeit.util.arrivalTime
 import com.example.freizeit.util.closestEligibleFavorite
 import com.example.freizeit.util.isCoolingDown
-import com.example.freizeit.util.isWithinConfirmRadius
+import com.example.freizeit.util.confirmDwell
 import com.example.freizeit.util.notifiedTodayPlaceIds
 import com.example.freizeit.util.recordNotified
 import kotlinx.coroutines.CoroutineScope
@@ -171,22 +171,26 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
         // to put it within the much tighter confirm radius too (#82): that weeds out spots that
         // just sit inside the circle, and DWELLs delivered late under Doze batching once the
         // device has moved on (#42). Only an actively requested fix counts — the passive
-        // last-known cache can be any age, so no fix means no prompt.
+        // last-known cache can be any age, so no fix means no prompt. A fix coarser than ±150 m
+        // counts as no fix (#88).
         val currentLocation = LocationHelper.freshLocation(app)
-        if (currentLocation == null) {
-            GeofenceEventLog.append(app, "confirm poi=${poi.id} no fix -> suppressed")
-            return
+        when (val confirmation = confirmDwell(currentLocation, poi.lat, poi.lon)) {
+            DwellConfirmation.NoFix ->
+                GeofenceEventLog.append(app, "confirm poi=${poi.id} no fix -> suppressed")
+            is DwellConfirmation.Coarse -> GeofenceEventLog.append(
+                app,
+                "confirm poi=${poi.id} currentLocation=$currentLocation " +
+                    "accuracy=${confirmation.accuracyMeters?.let { "${it.toInt()}m" } ?: "unknown"} coarse -> suppressed"
+            )
+            is DwellConfirmation.Measured -> {
+                GeofenceEventLog.append(
+                    app,
+                    "confirm poi=${poi.id} currentLocation=$currentLocation distance=${confirmation.distanceMeters.toInt()}m " +
+                        "arrivedAt=${java.time.Instant.ofEpochMilli(arrivedAt)} confirmed=${confirmation.confirmed}"
+                )
+                if (confirmation.confirmed) showPrompt(app, poi, arrivedAt)
+            }
         }
-        val distance = GeoDistance.metersBetween(currentLocation.lat, currentLocation.lon, poi.lat, poi.lon)
-        val confirmed = isWithinConfirmRadius(currentLocation.lat, currentLocation.lon, poi.lat, poi.lon)
-        GeofenceEventLog.append(
-            app,
-            "confirm poi=${poi.id} currentLocation=$currentLocation distance=${distance.toInt()}m " +
-                "arrivedAt=${java.time.Instant.ofEpochMilli(arrivedAt)} confirmed=$confirmed"
-        )
-        if (!confirmed) return
-
-        showPrompt(app, poi, arrivedAt)
     }
 
     private suspend fun showPrompt(app: FreizeitApplication, poi: Poi, arrivedAt: Long) {

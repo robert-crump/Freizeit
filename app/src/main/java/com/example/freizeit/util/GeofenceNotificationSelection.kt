@@ -73,6 +73,41 @@ fun isWithinConfirmRadius(
 ): Boolean = GeoDistance.metersBetween(currentLat, currentLon, poiLat, poiLon) <= radiusMeters
 
 /**
+ * The worst accuracy a fresh fix may report and still count for the DWELL confirm check (#88).
+ * A ±300 m fix 82 m from a pin passed the 100 m check on a walk-by, yet says almost nothing about
+ * where the device is. 150 m keeps the ±100 m fixes behind real prompts.
+ */
+const val CHECKIN_MAX_FIX_ACCURACY_METERS = 150.0
+
+/** True when [accuracyMeters] is known and no worse than [CHECKIN_MAX_FIX_ACCURACY_METERS] (#88). */
+fun isPreciseEnoughForConfirm(accuracyMeters: Float?): Boolean =
+    accuracyMeters != null && accuracyMeters.toDouble() <= CHECKIN_MAX_FIX_ACCURACY_METERS
+
+/** What the fresh fix taken on DWELL receipt says about a favorite (#82, #88). */
+sealed interface DwellConfirmation {
+    /** No fresh fix could be obtained. */
+    data object NoFix : DwellConfirmation
+    /** The fix was too coarse (or of unknown accuracy) to say anything; treated like no fix. */
+    data class Coarse(val accuracyMeters: Float?) : DwellConfirmation
+    /** A usable fix [distanceMeters] from the pin; [confirmed] when within the confirm radius. */
+    data class Measured(val distanceMeters: Double, val confirmed: Boolean) : DwellConfirmation
+}
+
+/**
+ * Checks [fix] against the favorite at [poiLat]/[poiLon]: only a [DwellConfirmation.Measured] with
+ * `confirmed = true` may prompt. Nothing here records anything, so a suppressed DWELL leaves the
+ * place free to prompt on a later DWELL the same day.
+ */
+fun confirmDwell(fix: LatLon?, poiLat: Double, poiLon: Double): DwellConfirmation = when {
+    fix == null -> DwellConfirmation.NoFix
+    !isPreciseEnoughForConfirm(fix.accuracyMeters) -> DwellConfirmation.Coarse(fix.accuracyMeters)
+    else -> DwellConfirmation.Measured(
+        distanceMeters = GeoDistance.metersBetween(fix.lat, fix.lon, poiLat, poiLon),
+        confirmed = isWithinConfirmRadius(fix.lat, fix.lon, poiLat, poiLon)
+    )
+}
+
+/**
  * When the device entered the geofence (#82): the start of the loitering clock that ended with a
  * DWELL decided at [dwellFixTimeMillis] (the triggering location's time, not the possibly late
  * broadcast's). Falls back to [nowMillis] when the fix carries no time.
