@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import com.example.freizeit.BuildConfig
 import com.example.freizeit.util.millisUntilNextWidgetRefresh
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
@@ -15,17 +14,19 @@ import java.util.concurrent.TimeUnit
  * persists enqueued work to its own store and (per the boot receiver its own library manifest
  * merges in, gated on `RECEIVE_BOOT_COMPLETED`) re-arms it after a reboot with no extra code
  * here.
+ *
+ * Debug and release builds use the same real schedule (issue #84; a 30 s debug loop used to
+ * unfreeze the process nonstop on the daily-use debug build). To run a refresh by hand while
+ * developing, force the pending job:
+ * ```
+ * adb shell dumpsys jobscheduler com.example.freizeit   # find the SystemJobService job id
+ * adb shell cmd jobscheduler run -f com.example.freizeit <jobId>
+ * ```
+ * The forced run reschedules the next real occurrence as usual. A debug install still holding a
+ * job from the old 30 s loop fires it once more, then moves to the real schedule.
  */
 object WidgetRefreshScheduler {
     private const val UNIQUE_WORK_NAME = "widget_refresh_schedule"
-
-    /**
-     * Shortened, fixed interval in debug builds: swap in a short constant rather than a different
-     * mechanism, so the real self-rescheduling loop and the recompute-and-push call are both
-     * exercised end to end without waiting for the real weekday-noon/weekend-8am wall clock
-     * (issue's debug-verifiability AC).
-     */
-    private const val DEBUG_REFRESH_INTERVAL_MILLIS = 30_000L
 
     /**
      * Call once at app start. [ExistingWorkPolicy.KEEP] so this only ever arms the very first
@@ -39,11 +40,7 @@ object WidgetRefreshScheduler {
     fun scheduleNext(context: Context) = enqueue(context, ExistingWorkPolicy.REPLACE)
 
     private fun enqueue(context: Context, policy: ExistingWorkPolicy) {
-        val delayMillis = if (BuildConfig.DEBUG) {
-            DEBUG_REFRESH_INTERVAL_MILLIS
-        } else {
-            millisUntilNextWidgetRefresh(ZonedDateTime.now())
-        }
+        val delayMillis = millisUntilNextWidgetRefresh(ZonedDateTime.now())
         val request = OneTimeWorkRequestBuilder<WidgetRefreshWorker>()
             .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
             .build()
