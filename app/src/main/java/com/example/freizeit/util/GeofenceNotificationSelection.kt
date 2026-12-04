@@ -98,13 +98,53 @@ sealed interface DwellConfirmation {
  * `confirmed = true` may prompt. Nothing here records anything, so a suppressed DWELL leaves the
  * place free to prompt on a later DWELL the same day.
  */
-fun confirmDwell(fix: LatLon?, poiLat: Double, poiLon: Double): DwellConfirmation = when {
+fun confirmDwell(
+    fix: LatLon?,
+    poiLat: Double,
+    poiLon: Double,
+    radiusMeters: Double = CHECKIN_CONFIRM_RADIUS_METERS
+): DwellConfirmation = when {
     fix == null -> DwellConfirmation.NoFix
     !isPreciseEnoughForConfirm(fix.accuracyMeters) -> DwellConfirmation.Coarse(fix.accuracyMeters)
     else -> DwellConfirmation.Measured(
         distanceMeters = GeoDistance.metersBetween(fix.lat, fix.lon, poiLat, poiLon),
-        confirmed = isWithinConfirmRadius(fix.lat, fix.lon, poiLat, poiLon)
+        confirmed = isWithinConfirmRadius(fix.lat, fix.lon, poiLat, poiLon, radiusMeters)
     )
+}
+
+/** True when [confirmation] lets the DWELL prompt right away; anything else schedules a re-check (#87). */
+val DwellConfirmation.isConfirmed: Boolean
+    get() = this is DwellConfirmation.Measured && confirmed
+
+/**
+ * How long after arrival an unconfirmed DWELL gets its one second chance (#87). False positives
+ * (a spot ~150 m off a pin) were 10–25 min stays; the misses were 60–100 min stays. Tune with the
+ * ENTER (#85) and health (#86) log lines.
+ */
+const val LONG_STAY_RECHECK_MINUTES = 45L
+
+/** Delay until the re-check for a stay that began at [arrivedAtMillis] is due; never negative (#87). */
+fun longStayRecheckDelayMillis(arrivedAtMillis: Long, nowMillis: Long): Long =
+    (arrivedAtMillis + LONG_STAY_RECHECK_MINUTES * 60_000L - nowMillis).coerceAtLeast(0L)
+
+/** What the long-stay re-check decided (#87); only [PROMPT] posts a notification. */
+enum class LongStayRecheckOutcome { PROMPT, NOT_DWELLING, ALREADY_NOTIFIED_OR_VISITED, NOT_CONFIRMED }
+
+/**
+ * The long-stay re-check (#87): prompt only when the place is still in the dwelling set (no EXIT
+ * since), hasn't been notified or checked in today, and [confirmation] — a fresh fix checked
+ * against [GEOFENCE_RADIUS_METERS], not the tighter confirm radius — is a confirmed measurement.
+ */
+fun longStayRecheck(
+    stillDwelling: Boolean,
+    notifiedToday: Boolean,
+    coolingDown: Boolean,
+    confirmation: DwellConfirmation
+): LongStayRecheckOutcome = when {
+    !stillDwelling -> LongStayRecheckOutcome.NOT_DWELLING
+    notifiedToday || coolingDown -> LongStayRecheckOutcome.ALREADY_NOTIFIED_OR_VISITED
+    !confirmation.isConfirmed -> LongStayRecheckOutcome.NOT_CONFIRMED
+    else -> LongStayRecheckOutcome.PROMPT
 }
 
 /**

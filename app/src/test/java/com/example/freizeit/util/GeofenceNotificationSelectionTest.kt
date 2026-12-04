@@ -272,4 +272,81 @@ class GeofenceNotificationSelectionTest {
         val result = promptsToCancel(setOf("cafe", "park"), targetPlaceIds = emptySet(), enabled = false)
         assertEquals(emptySet<String>(), result)
     }
+
+    // --- #87: long-stay re-check ---
+
+    private val recheckFix169m = LatLon(50.901520, 6.9, accuracyMeters = 19f)
+
+    @Test
+    fun `the re-check is due 45 min after arrival`() {
+        val arrived = millisAt("2026-12-02T09:00:00+01:00")
+        val dwellReceived = millisAt("2026-12-02T09:15:30+01:00")
+        assertEquals(29 * 60_000L + 30_000L, longStayRecheckDelayMillis(arrived, dwellReceived))
+    }
+
+    @Test
+    fun `a DWELL delivered after the re-check time re-checks immediately`() {
+        val arrived = millisAt("2026-12-02T09:00:00+01:00")
+        assertEquals(0L, longStayRecheckDelayMillis(arrived, millisAt("2026-12-02T10:00:00+01:00")))
+    }
+
+    @Test
+    fun `only a confirmed measurement counts as confirmed`() {
+        assertEquals(false, DwellConfirmation.NoFix.isConfirmed)
+        assertEquals(false, DwellConfirmation.Coarse(300f).isConfirmed)
+        assertEquals(false, DwellConfirmation.Measured(150.0, confirmed = false).isConfirmed)
+        assertEquals(true, DwellConfirmation.Measured(20.0, confirmed = true).isConfirmed)
+    }
+
+    @Test
+    fun `the 2026-12-02 miss - 169 m away with 19 m accuracy - prompts on the re-check`() {
+        val dwell = confirmDwell(recheckFix169m, poiLat = 50.9, poiLon = 6.9)
+        assertEquals(false, dwell.isConfirmed)
+        val recheck = confirmDwell(recheckFix169m, poiLat = 50.9, poiLon = 6.9, radiusMeters = GEOFENCE_RADIUS_METERS)
+        assertEquals(
+            LongStayRecheckOutcome.PROMPT,
+            longStayRecheck(stillDwelling = true, notifiedToday = false, coolingDown = false, confirmation = recheck)
+        )
+    }
+
+    @Test
+    fun `a re-check after an EXIT does nothing`() {
+        val recheck = confirmDwell(recheckFix169m, poiLat = 50.9, poiLon = 6.9, radiusMeters = GEOFENCE_RADIUS_METERS)
+        assertEquals(
+            LongStayRecheckOutcome.NOT_DWELLING,
+            longStayRecheck(stillDwelling = false, notifiedToday = false, coolingDown = false, confirmation = recheck)
+        )
+    }
+
+    @Test
+    fun `a re-check for a place notified or visited today does nothing`() {
+        val recheck = DwellConfirmation.Measured(20.0, confirmed = true)
+        assertEquals(
+            LongStayRecheckOutcome.ALREADY_NOTIFIED_OR_VISITED,
+            longStayRecheck(stillDwelling = true, notifiedToday = true, coolingDown = false, confirmation = recheck)
+        )
+        assertEquals(
+            LongStayRecheckOutcome.ALREADY_NOTIFIED_OR_VISITED,
+            longStayRecheck(stillDwelling = true, notifiedToday = false, coolingDown = true, confirmation = recheck)
+        )
+    }
+
+    @Test
+    fun `a re-check fix outside the geofence radius does not prompt`() {
+        val recheck = confirmDwell(LatLon(50.9019, 6.9, accuracyMeters = 10f), poiLat = 50.9, poiLon = 6.9, radiusMeters = GEOFENCE_RADIUS_METERS)
+        assertEquals(
+            LongStayRecheckOutcome.NOT_CONFIRMED,
+            longStayRecheck(stillDwelling = true, notifiedToday = false, coolingDown = false, confirmation = recheck)
+        )
+    }
+
+    @Test
+    fun `a re-check without a usable fix does not prompt`() {
+        for (confirmation in listOf(DwellConfirmation.NoFix, DwellConfirmation.Coarse(300f))) {
+            assertEquals(
+                LongStayRecheckOutcome.NOT_CONFIRMED,
+                longStayRecheck(stillDwelling = true, notifiedToday = false, coolingDown = false, confirmation = confirmation)
+            )
+        }
+    }
 }

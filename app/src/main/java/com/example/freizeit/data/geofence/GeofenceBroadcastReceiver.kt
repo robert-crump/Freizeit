@@ -20,6 +20,7 @@ import com.example.freizeit.util.arrivalTime
 import com.example.freizeit.util.closestEligibleFavorite
 import com.example.freizeit.util.isCoolingDown
 import com.example.freizeit.util.confirmDwell
+import com.example.freizeit.util.isConfirmed
 import com.example.freizeit.util.notifiedTodayPlaceIds
 import com.example.freizeit.util.recordNotified
 import kotlinx.coroutines.CoroutineScope
@@ -34,7 +35,8 @@ import kotlinx.coroutines.launch
  * Transitions only ever add prompts (#81): once posted, a prompt stays up until it's answered,
  * the place is checked in some other way, midnight, or the place stops being a target (see
  * [GeofenceSyncManager]) — leaving the place, location going off or a failed confirmation no
- * longer remove it, they only keep new prompts from being posted.
+ * longer remove it, they only keep new prompts from being posted. A failed confirmation schedules
+ * one [LongStayRecheckWorker] instead (#87).
  */
 class GeofenceBroadcastReceiver : BroadcastReceiver() {
 
@@ -174,7 +176,8 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
         // last-known cache can be any age, so no fix means no prompt. A fix coarser than ±150 m
         // counts as no fix (#88).
         val currentLocation = LocationHelper.freshLocation(app)
-        when (val confirmation = confirmDwell(currentLocation, poi.lat, poi.lon)) {
+        val confirmation = confirmDwell(currentLocation, poi.lat, poi.lon)
+        when (confirmation) {
             DwellConfirmation.NoFix ->
                 GeofenceEventLog.append(app, "confirm poi=${poi.id} no fix -> suppressed")
             is DwellConfirmation.Coarse -> GeofenceEventLog.append(
@@ -182,22 +185,15 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
                 "confirm poi=${poi.id} currentLocation=$currentLocation " +
                     "accuracy=${confirmation.accuracyMeters?.let { "${it.toInt()}m" } ?: "unknown"} coarse -> suppressed"
             )
-            is DwellConfirmation.Measured -> {
-                GeofenceEventLog.append(
-                    app,
-                    "confirm poi=${poi.id} currentLocation=$currentLocation distance=${confirmation.distanceMeters.toInt()}m " +
-                        "arrivedAt=${java.time.Instant.ofEpochMilli(arrivedAt)} confirmed=${confirmation.confirmed}"
-                )
-                if (confirmation.confirmed) showPrompt(app, poi, arrivedAt)
-            }
+            is DwellConfirmation.Measured -> GeofenceEventLog.append(
+                app,
+                "confirm poi=${poi.id} currentLocation=$currentLocation distance=${confirmation.distanceMeters.toInt()}m " +
+                    "arrivedAt=${java.time.Instant.ofEpochMilli(arrivedAt)} confirmed=${confirmation.confirmed}"
+            )
         }
-    }
-
-    private suspend fun showPrompt(app: FreizeitApplication, poi: Poi, arrivedAt: Long) {
-        val postedAt = System.currentTimeMillis()
-        if (!GeofenceNotifications.showPrompt(app, poi, postedAt, arrivedAt)) return
-        val geofenceState = app.container.geofenceStateRepository
-        geofenceState.setLastNotifiedAt(recordNotified(geofenceState.getLastNotifiedAt(), poi.id, postedAt))
+        // A failed confirmation gets one second chance if the stay turns out long (#87).
+        if (confirmation.isConfirmed) postPromptAndRecord(app, poi, arrivedAt)
+        else LongStayRecheckWorker.schedule(app, poi.id, arrivedAt)
     }
 
     companion object {
@@ -213,4 +209,15 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
         const val EXTRA_VISIT_ID = "visit_id"
         private const val TAG = "GeofenceReceiver"
     }
+}
+
+/**
+ * Posts the check-in prompt and stamps the place as notified today — shared by the DWELL path and
+ * the long-stay re-check (#87), which both carry the original [arrivedAt].
+ */
+internal suspend fun postPromptAndRecord(app: FreizeitApplication, poi: Poi, arrivedAt: Long) {
+    val postedAt = System.currentTimeMillis()
+    if (!GeofenceNotifications.showPrompt(app, poi, postedAt, arrivedAt)) return
+    val geofenceState = app.container.geofenceStateRepository
+    geofenceState.setLastNotifiedAt(recordNotified(geofenceState.getLastNotifiedAt(), poi.id, postedAt))
 }
