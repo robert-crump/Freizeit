@@ -15,6 +15,9 @@ import com.example.freizeit.data.repository.findPoiById
 import com.example.freizeit.util.DwellConfirmation
 import com.example.freizeit.util.GeofenceCandidate
 import com.example.freizeit.util.GeofenceEventLog
+import com.example.freizeit.util.GeofenceTransitionType
+import com.example.freizeit.util.dwellingAfterTransition
+import com.example.freizeit.util.transitionLogLine
 import com.example.freizeit.util.LocationHelper
 import com.example.freizeit.util.arrivalTime
 import com.example.freizeit.util.closestEligibleFavorite
@@ -30,7 +33,7 @@ import kotlinx.coroutines.launch
 /**
  * Handles both Play Services' geofence ENTER/EXIT/DWELL broadcasts and the check-in
  * notifications' actions: Check in, Dismiss/swipe-away and the confirmation's Undo (#81). ENTER
- * is ignored outright: only DWELL (staying, not just passing by) is notification-worthy.
+ * is only logged (#85): only DWELL (staying, not just passing by) is notification-worthy.
  *
  * Transitions only ever add prompts (#81): once posted, a prompt stays up until it's answered,
  * the place is checked in some other way, midnight, or the place stops being a target (see
@@ -72,24 +75,21 @@ class GeofenceBroadcastReceiver : BroadcastReceiver() {
             }
             return
         }
-        if (event.geofenceTransition == Geofence.GEOFENCE_TRANSITION_ENTER) {
-            // Merely passing by isn't notification-worthy — only a confirmed DWELL is. Ignore
-            // entirely so a drive-by never touches dwelling state or shows a prompt.
-            return
+        val type = when (event.geofenceTransition) {
+            Geofence.GEOFENCE_TRANSITION_ENTER -> GeofenceTransitionType.ENTER
+            Geofence.GEOFENCE_TRANSITION_DWELL -> GeofenceTransitionType.DWELL
+            Geofence.GEOFENCE_TRANSITION_EXIT -> GeofenceTransitionType.EXIT
+            else -> return
         }
         val triggeringPlaceIds = event.triggeringGeofences.orEmpty().map { it.requestId }.toSet()
         val geofenceState = app.container.geofenceStateRepository
-        val dwellingIds = when (event.geofenceTransition) {
-            Geofence.GEOFENCE_TRANSITION_DWELL -> geofenceState.getDwellingPlaceIds() + triggeringPlaceIds
-            Geofence.GEOFENCE_TRANSITION_EXIT -> geofenceState.getDwellingPlaceIds() - triggeringPlaceIds
-            else -> return
-        }
+        val dwellingIds = dwellingAfterTransition(type, geofenceState.getDwellingPlaceIds(), triggeringPlaceIds)
+        GeofenceEventLog.append(app, transitionLogLine(type, triggeringPlaceIds, dwellingIds))
+        // Merely passing by isn't notification-worthy — only a confirmed DWELL is. ENTER is only
+        // logged (#85), so an EXIT without a DWELL can be told apart from a missed delivery; it
+        // never touches dwelling state or shows a prompt.
+        if (dwellingIds == null) return
         geofenceState.setDwellingPlaceIds(dwellingIds)
-        GeofenceEventLog.append(
-            app,
-            "transition=${if (event.geofenceTransition == Geofence.GEOFENCE_TRANSITION_DWELL) "DWELL" else "EXIT"} " +
-                "triggered=$triggeringPlaceIds dwelling=$dwellingIds"
-        )
 
         val triggerLocation = event.triggeringLocation ?: run {
             GeofenceEventLog.append(app, "transition without triggering location, notification not refreshed")
